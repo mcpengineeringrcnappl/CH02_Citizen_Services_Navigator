@@ -1,0 +1,131 @@
+import { expect, test } from '@playwright/test'
+import { topics, questions } from '../src/knowledge'
+
+const screenshots = '../docs/screenshots'
+async function enter(page: import('@playwright/test').Page) {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Explore as Alex Morgan' }).click()
+  await expect(page.getByRole('button', { name: 'Generate guidance' })).toBeEnabled()
+}
+
+test('real two-agency workflow, independent draft, evidence and scoped history', async ({ page }) => {
+  const crashes: string[] = []
+  page.on('pageerror', error => crashes.push(error.message))
+  await enter(page)
+  await page.screenshot({ path: `${screenshots}/01-navigator.png`, fullPage: true })
+  await page.getByLabel('Authorized case reference').selectOption('case-north-permit')
+  await page.getByRole('button', { name: 'Generate guidance' }).click()
+  await expect(page.getByRole('region', { name: 'Generated guidance' })).toBeVisible()
+  await expect(page.getByText('Documents requested', { exact: true })).toBeVisible()
+  await expect(page.locator('.source-row')).toHaveCount(5)
+  await page.screenshot({ path: `${screenshots}/02-guidance.png`, fullPage: true })
+  await page.getByRole('button', { name: 'Preview local guidance draft' }).click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByRole('dialog')).toContainText('No application is submitted')
+  await page.screenshot({ path: `${screenshots}/03-approval.png` })
+  await page.getByRole('button', { name: 'Confirm local draft' }).click()
+  await expect(page.getByRole('dialog')).not.toBeVisible()
+  await expect(page.getByRole('status')).toContainText('Local draft saved')
+  const draftId = (await page.getByRole('status').innerText()).match(/draft-[a-f0-9]+/)?.[0]
+  expect(draftId).toBeTruthy()
+  await page.getByRole('link', { name: 'Request history', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Local drafts', exact: true })).toBeVisible()
+  await expect(page.locator('.source-row').filter({ hasText: draftId }).getByText('save_guidance_draft / saved', { exact: true })).toBeVisible()
+  await page.screenshot({ path: `${screenshots}/04-history.png`, fullPage: true })
+  await page.getByRole('link', { name: 'Citizen navigator', exact: true }).click()
+  await page.getByRole('button', { name: /Housing support guidance/ }).click()
+  await page.getByLabel('Authorized case reference').selectOption('case-north-benefit')
+  await page.getByLabel('Annual household income').fill('36001')
+  await page.getByRole('button', { name: 'Generate guidance' }).click()
+  await expect(page.getByText('Illustrative screening not met', { exact: true })).toBeVisible()
+  await expect(page.getByText('Under review', { exact: true })).toBeVisible()
+  const denied = await page.request.get('/api/v1/history?workspace_id=south')
+  expect(denied.status()).toBe(403)
+  await page.getByRole('link', { name: 'MCP capabilities', exact: true }).click()
+  await expect(page.locator('.capability-card')).toHaveCount(16)
+  await page.getByRole('button', { name: 'Read current request MCP resource' }).click()
+  await expect(page.getByRole('status')).toContainText('synthetic citizen request')
+  await page.screenshot({ path: `${screenshots}/05-capabilities.png`, fullPage: true })
+  expect(crashes).toEqual([])
+})
+
+test('all seven knowledge menus and all seven assessments work', async ({ page }) => {
+  await enter(page)
+  for (const topic of topics) {
+    await page.goto(`/knowledge/${topic.id}`)
+    await expect(page.getByText('Connecting to Civic Compass...', { exact: true })).not.toBeVisible()
+    await expect(page.getByRole('heading', { name: topic.title, exact: true })).toBeVisible()
+  }
+  await page.goto('/knowledge/architecture')
+  await expect(page.getByText('Connecting to Civic Compass...', { exact: true })).not.toBeVisible()
+  await page.screenshot({ path: `${screenshots}/06-trust-boundaries.png`, fullPage: true })
+  await page.goto('/knowledge/code')
+  await expect(page.getByText('Connecting to Civic Compass...', { exact: true })).not.toBeVisible()
+  await page.screenshot({ path: `${screenshots}/07-code-walkthrough.png`, fullPage: true })
+  await page.goto('/knowledge/tools')
+  await expect(page.getByText('Runtime and verification tools', { exact: true })).toBeVisible()
+  await expect(page.locator('.sidebar').getByRole('link').last()).toHaveText('Check My Understanding')
+  await page.locator('.quiz-link').click()
+  for (const topic of topics) {
+    await page.getByRole('button', { name: `${topic.title} 7 questions`, exact: true }).click()
+    await expect(page.getByRole('group')).toHaveCount(7)
+  }
+  await page.getByRole('button', { name: 'About this Project 7 questions', exact: true }).click()
+  await page.screenshot({ path: `${screenshots}/08-understanding.png`, fullPage: true })
+  for (const question of questions(topics[0])) await page.getByRole('radio', { name: question.correct, exact: true }).check()
+  await page.getByRole('button', { name: 'Grade my answers' }).click()
+  await expect(page.locator('.quiz-page').getByRole('status')).toContainText('Score: 7 / 7')
+  await page.getByRole('button', { name: 'Reset this topic' }).click()
+  await expect(page.getByRole('button', { name: 'Grade my answers' })).toBeEnabled()
+})
+
+test('live API Explorer and Swagger execute real scoped requests', async ({ page }) => {
+  await enter(page)
+  await page.goto('/api')
+  await expect(page.getByText('19', { exact: true })).toBeVisible()
+  await page.getByLabel('Search API documentation').fill('health')
+  await page.locator('.api-operation > summary').click()
+  await page.getByRole('button', { name: 'Try GET with current session' }).click()
+  await expect(page.locator('.api-explorer').getByRole('status')).toContainText('PostgreSQL')
+  await page.screenshot({ path: `${screenshots}/09-api-explorer.png`, fullPage: true })
+  await page.goto('/docs')
+  const operation = page.locator('#operations-Identity-login_api_v1_session_post')
+  await operation.locator('.opblock-summary').click()
+  await operation.getByRole('button', { name: 'Try it out', exact: true }).click()
+  await operation.locator('textarea').fill('{"identity":"alex"}')
+  await operation.getByRole('button', { name: 'Execute', exact: true }).click()
+  await expect(operation.locator('.responses-inner')).toContainText('Alex Morgan')
+  await page.screenshot({ path: `${screenshots}/10-swagger.png`, fullPage: true })
+  const services = await page.request.get('/api/v1/services?workspace_id=north')
+  expect(services.status()).toBe(200)
+  expect((await services.json()).services).toHaveLength(4)
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: 'Generate guidance' })).toBeEnabled()
+  await page.getByLabel('Optional question').fill('Synthetic notes for Alex only')
+  await page.getByLabel('Demo identity', { exact: true }).selectOption('maya')
+  await expect(page.getByRole('link', { name: 'Agency administration' })).toBeVisible()
+  await expect(page.getByLabel('Optional question')).toHaveValue('')
+  await page.getByRole('link', { name: 'Agency administration' }).click()
+  await expect(page.getByRole('button', { name: 'Disable capability', exact: true })).toHaveCount(16)
+})
+
+test('all deep links fit desktop and narrow mobile; reduced motion is honored', async ({ page }) => {
+  await enter(page)
+  const routes = ['/', '/capabilities', '/history', '/api', ...topics.map(topic => `/knowledge/${topic.id}`), '/quiz']
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 1100 })
+    for (const route of routes) {
+      await page.goto(route)
+      await expect(page.getByText('Connecting to Civic Compass...', { exact: true })).not.toBeVisible()
+      await expect(page.getByRole('button', { name: 'Explore as Alex Morgan' })).not.toBeVisible()
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
+    }
+  }
+  await page.setViewportSize({ width: 390, height: 1000 })
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: 'Generate guidance' })).toBeEnabled()
+  await page.screenshot({ path: `${screenshots}/11-mobile.png`, fullPage: true })
+  await page.setViewportSize({ width: 1440, height: 1100 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect.poll(() => page.locator('.boundary-node').first().evaluate(node => getComputedStyle(node, '::after').animationName)).toBe('none')
+})
